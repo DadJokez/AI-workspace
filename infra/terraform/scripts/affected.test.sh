@@ -136,6 +136,23 @@ check "a release stack that does not exist is left out" \
   "$T/envs/personal-stage/release.auto.tfvars"
 stack_with 50-agentcore agentcore
 
+# --all: what the drift workflow plans. It reads no paths.
+every_pair="$(for e in personal-prod personal-stage; do for s in 00-foundation 10-network 20-data 30-platform 35-deploy-tasks 50-agentcore 40-services 60-observability; do printf '%s\t%s\tinfra\n' "$e" "$s"; done; done)"
+out=$(printf '%s\0' "$T/envs/personal-stage/release.auto.tfvars" | bash "$script" --all "$root" 2>&1)
+status=$?
+if [ "$status" = 0 ] && [ "$out" = "$every_pair" ]; then
+  ok "--all prints every pair in apply order and ignores the paths on stdin"
+else
+  bad "--all prints every pair in apply order and ignores the paths on stdin" "exit $status: $out"
+fi
+out=$(bash "$script" --all "$root" extra < /dev/null 2>&1)
+status=$?
+if [ "$status" = 2 ] && [[ "$out" == *"usage:"* ]]; then
+  ok "--all with two more arguments is a usage error"
+else
+  bad "--all with two more arguments is a usage error" "exit $status: $out"
+fi
+
 mkdir -p "$root/stacks/45-new"
 out=$(printf '%s\0' "$T/stacks/10-network/main.tf" | bash "$script" "$root" 2>&1)
 status=$?
