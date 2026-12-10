@@ -30,6 +30,9 @@ const sampleRows = [
     email: "admin@example.com",
     displayName: "Admin",
     role: "admin" as const,
+    status: "active" as const,
+    statusChangedAt: null,
+    statusReason: null,
     createdAt: fixedDate,
     lastSeenAt: fixedDate,
   },
@@ -38,6 +41,9 @@ const sampleRows = [
     email: "user@example.com",
     displayName: "User",
     role: "user" as const,
+    status: "suspended" as const,
+    statusChangedAt: fixedDate as Date | null,
+    statusReason: "Left the team" as string | null,
     createdAt: fixedDate,
     lastSeenAt: fixedDate,
   },
@@ -156,6 +162,17 @@ describe("GET /api/admin/users", () => {
     expect(body.users[0]?.id).toBe("admin-uuid");
     // Timestamps are serialized as ISO strings.
     expect(body.users[0]?.createdAt).toBe(fixedDate.toISOString());
+    // WP-18: each row carries its lifecycle status.
+    expect(body.users[0]).toMatchObject({
+      status: "active",
+      statusChangedAt: null,
+      statusReason: null,
+    });
+    expect(body.users[1]).toMatchObject({
+      status: "suspended",
+      statusChangedAt: fixedDate.toISOString(),
+      statusReason: "Left the team",
+    });
   });
 });
 
@@ -208,6 +225,9 @@ describe("PATCH /api/admin/users/[id]", () => {
       email: "user@example.com",
       displayName: "User",
       role: "admin" as const,
+      status: "active" as const,
+      statusChangedAt: null,
+      statusReason: null,
       createdAt: fixedDate,
       lastSeenAt: fixedDate,
     };
@@ -234,6 +254,64 @@ describe("PATCH /api/admin/users/[id]", () => {
       actionType: "admin_user_role_update",
       input: { subjectUserId: "user-uuid" },
       metadata: { previousRole: "admin", newRole: "admin" },
+    });
+  });
+
+  describe("when the identity provider owns the admin role", () => {
+    const oidcEnv = {
+      AUTH_PROVIDERS: "pingone",
+      OIDC_ISSUER: "https://sso.example",
+      OIDC_CLIENT_ID: "comparative",
+      OIDC_CLIENT_SECRET: "client-secret",
+    };
+    // What the prior-role lookup returns for an OIDC user.
+    const oidcUserRow = [{ role: "user", oidcUser: true }] as never;
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it("refuses to change an OIDC user's role by hand (OIDC_ADMIN_GROUP set)", async () => {
+      for (const [name, value] of Object.entries({
+        ...oidcEnv,
+        OIDC_ADMIN_GROUP: "comparative-admins",
+      })) {
+        vi.stubEnv(name, value);
+      }
+      setSession(adminSession);
+      installDbMock();
+      dbHooks.selectRows = oidcUserRow;
+      let setCalled = false;
+      dbHooks.onUpdateSet = () => {
+        setCalled = true;
+      };
+
+      const { PATCH } = await import("@/app/api/admin/users/[id]/route");
+      const res = await PATCH(makePatchReq({ role: "admin" }), {
+        params: Promise.resolve({ id: "user-uuid" }),
+      });
+
+      expect(res.status).toBe(409);
+      expect(await res.json()).toEqual({
+        error: "role_managed_by_identity_provider",
+      });
+      expect(setCalled).toBe(false);
+      expect(dbHooks.auditInserts).toBeUndefined();
+    });
+
+    it("still lets an admin change an OIDC user's role when no admin group is configured", async () => {
+      for (const [name, value] of Object.entries(oidcEnv)) {
+        vi.stubEnv(name, value);
+      }
+      setSession(adminSession);
+      installDbMock();
+      dbHooks.selectRows = oidcUserRow;
+
+      const { PATCH } = await import("@/app/api/admin/users/[id]/route");
+      const res = await PATCH(makePatchReq({ role: "admin" }), {
+        params: Promise.resolve({ id: "user-uuid" }),
+      });
+      expect(res.status).toBe(200);
     });
   });
 

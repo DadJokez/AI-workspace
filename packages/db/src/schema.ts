@@ -18,8 +18,9 @@ import {
  * Core workspace schema.
  *
  * `users.ping_subject` holds the external identity-provider subject:
- *   - current POC: GitHub OAuth account id from NextAuth
- *   - enterprise: the OIDC `sub` claim from PingOne/PingFederate
+ *   - GitHub sign-in: the GitHub OAuth account id
+ *   - magic link: `email:<address>`
+ *   - OIDC (PingOne/PingFederate or any other issuer): `pingone:<sub>`
  */
 
 export const messageRoleEnum = pgEnum("message_role", [
@@ -156,6 +157,10 @@ export const mcpServerStatusEnum = pgEnum("mcp_server_status", [
 
 export type McpServerStatus = (typeof mcpServerStatusEnum.enumValues)[number];
 
+export const USER_STATUSES = ["active", "suspended", "deprovisioned"] as const;
+
+export type UserStatus = (typeof USER_STATUSES)[number];
+
 export const users = pgTable(
   "users",
   {
@@ -165,9 +170,13 @@ export const users = pgTable(
     displayName: text("display_name").notNull(),
     /**
      * Coarse permission tier. The first user ever to sign in is promoted to
-     * `admin`; everyone else defaults to `user`. Admins bypass per-user
-     * scoping on threads/messages/usage queries; users see only their own
-     * rows. Assigned in the sign-in path (`ensureUser`), not by the IdP.
+     * `admin`; everyone else defaults to `user`. Admins reach the admin
+     * pages; their personal surfaces are scoped to their own rows exactly
+     * like a user's, and another user's data is read only through explicit,
+     * reason-bearing admin routes. Assigned in the sign-in path
+     * (`ensureUser`). For OIDC users with
+     * OIDC_ADMIN_GROUP set, the identity provider's groups claim decides it
+     * at every sign-in instead.
      */
     role: userRoleEnum("role").notNull().default("user"),
     /**
@@ -207,9 +216,55 @@ export const users = pgTable(
     lastSeenAt: timestamp("last_seen_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    /**
+     * Lifecycle state (`users_status_check` in migration 0056). Only an
+     * `active` user may hold a session, sign in, or have runs executed.
+     * Changed only through `apps/web/lib/user-lifecycle.ts`; nothing is
+     * deleted when an account leaves `active`.
+     */
+    status: text("status", { enum: USER_STATUSES }).notNull().default("active"),
+    /**
+     * Stamped into the JWT at sign-in (`sv`). Suspend and deprovision bump
+     * it, so every token issued before the change stops matching the row.
+     */
+    sessionVersion: integer("session_version").notNull().default(0),
+    /** When `status` last changed; NULL while it never has. */
+    statusChangedAt: timestamp("status_changed_at", { withTimezone: true }),
+    /** The admin's reason for the last status change. */
+    statusReason: text("status_reason"),
   },
   (t) => ({
     pingSubjectUnique: uniqueIndex("users_ping_subject_idx").on(t.pingSubject),
+    // The sign-in gate and the auth adapter match addresses case-insensitively.
+    emailLowerIdx: index("users_email_lower_idx").on(sql`lower(${t.email})`),
+  }),
+);
+
+/**
+ * Group memberships the identity provider asserted at the user's last OIDC
+ * sign-in. The user's rows are replaced in one transaction on every sign-in.
+ * Access and the admin role are decided from the claim at sign-in, not from
+ * this table; it is the record an admin reads back, and the seed of group
+ * scoping (#491).
+ */
+export const userGroups = pgTable(
+  "user_groups",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    groupName: text("group_name").notNull(),
+    source: text("source").notNull().default("oidc"),
+    syncedAt: timestamp("synced_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    pk: primaryKey({
+      name: "user_groups_user_id_group_name_pk",
+      columns: [t.userId, t.groupName],
+    }),
+    groupNameIdx: index("user_groups_group_name_idx").on(t.groupName),
   }),
 );
 
@@ -603,6 +658,13 @@ export const eventTriggers = pgTable(
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     lastFiredAt: timestamp("last_fired_at", { withTimezone: true }),
     lastError: text("last_error"),
+    // Poll mode only (GITHUB_EVENT_INGEST_MODE=poll). `poll_state` is the feed
+    // cursor (ETag, the first-poll floor, events already handled); the claim
+    // pair is the same lease the scheduler uses.
+    pollState: jsonb("poll_state"),
+    pollNextAt: timestamp("poll_next_at", { withTimezone: true }),
+    pollClaimedAt: timestamp("poll_claimed_at", { withTimezone: true }),
+    pollClaimedBy: text("poll_claimed_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),

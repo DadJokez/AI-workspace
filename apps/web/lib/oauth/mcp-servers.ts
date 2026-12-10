@@ -8,7 +8,11 @@ import { and, eq, isNull } from "drizzle-orm";
 
 import { decryptSecret } from "./crypto";
 import { INTEGRATION_DISPLAY_NAMES } from "@/lib/settings-navigation";
-import { PUBLIC_BASE_URL } from "@/lib/oauth/github";
+import {
+  GITHUB_MCP_URL,
+  isConnectorProviderEnabled,
+  serverCallbackBaseUrl,
+} from "@/lib/deployment-config";
 import {
   NOTION_MCP_PATH,
   NOTION_MCP_RELAY_HEADER,
@@ -84,25 +88,39 @@ const SALESFORCE_TOOL_USAGE_NOTES: Record<string, string> = {
     "For a live HTML page, do not embed these Salesforce rows as initial or fallback data. Discover the run_soql bindings in window.__COMPARATIVE_APP__.bindings (soql-1, soql-2, and so on) and render through window.comparativeData.refreshWidget using the viewer's returned records. An unconnected viewer gets a Connect prompt, never the author's rows. Only embed a labeled snapshot when the user explicitly asks for a static snapshot.",
 };
 
-const MCP_PROVIDER_CONFIG: Record<string, McpProviderConfig> = {
+const ALL_MCP_PROVIDER_CONFIG: Record<string, McpProviderConfig> = {
+  // No endpoint when the deployment has no GitHub MCP server: the connector
+  // then reports `execution_not_configured` and mounts nothing.
   github: {
-    endpoint: { url: "https://api.githubcopilot.com/mcp/" },
+    ...(GITHUB_MCP_URL ? { endpoint: { url: GITHUB_MCP_URL } } : {}),
     usageNotesByTool: GITHUB_TOOL_USAGE_NOTES,
   },
   notion: notionMcpConfig(process.env.NOTION_MCP_ENDPOINT_URL),
   google: {
-    endpoint: { url: new URL(GOOGLE_MCP_PATH, PUBLIC_BASE_URL).toString() },
+    endpoint: { url: new URL(GOOGLE_MCP_PATH, serverCallbackBaseUrl()).toString() },
     usageNotesByTool: GOOGLE_TOOL_USAGE_NOTES,
   },
   salesforce: {
-    endpoint: { url: new URL(SALESFORCE_MCP_PATH, PUBLIC_BASE_URL).toString() },
+    endpoint: { url: new URL(SALESFORCE_MCP_PATH, serverCallbackBaseUrl()).toString() },
     usageNotesByTool: SALESFORCE_TOOL_USAGE_NOTES,
   },
 };
 
 /**
- * Provider slugs Comparative knows how to connect/configure. A provider may be
- * connectable before it is executable in the current deployment.
+ * The one place a deployment's connector list is applied: a provider left out
+ * of ENABLED_CONNECTOR_PROVIDERS has no config here, so it is unsupported and
+ * unmountable for every consumer below.
+ */
+const MCP_PROVIDER_CONFIG: Record<string, McpProviderConfig> =
+  Object.fromEntries(
+    Object.entries(ALL_MCP_PROVIDER_CONFIG).filter(([provider]) =>
+      isConnectorProviderEnabled(provider),
+    ),
+  );
+
+/**
+ * Provider slugs this deployment offers to connect/configure. A provider may
+ * be connectable before it is executable in the current deployment.
  */
 export const SUPPORTED_MCP_PROVIDERS = Object.keys(MCP_PROVIDER_CONFIG);
 
@@ -133,7 +151,12 @@ export function getMcpProviderExecutionStatus(
 }
 
 export function isMcpProviderExecutionConfigured(provider: string): boolean {
-  return Boolean(MCP_PROVIDER_CONFIG[provider]?.endpoint);
+  return mcpProviderEndpointUrl(provider) !== null;
+}
+
+/** Where a provider's tools are served from, or null when it mounts none. */
+export function mcpProviderEndpointUrl(provider: string): string | null {
+  return MCP_PROVIDER_CONFIG[provider]?.endpoint?.url ?? null;
 }
 
 /**
@@ -245,6 +268,10 @@ export async function loadUserMcpProviderStatus(
       providerAvailability: {},
     };
   }
+
+  // A grant stored for a provider this deployment has since turned off is not
+  // a connection: it is never refreshed, reported or mounted.
+  rows = rows.filter((row) => SUPPORTED_MCP_PROVIDERS.includes(row.provider));
 
   let googleConnection: GoogleConnectionState | null = null;
   if (
@@ -440,9 +467,10 @@ export async function buildUserMcpServers(
 
   rows = rows.filter(
     (row) =>
-      row.provider === "google" ||
-      row.provider === "salesforce" ||
-      isActiveOAuthToken(row),
+      SUPPORTED_MCP_PROVIDERS.includes(row.provider) &&
+      (row.provider === "google" ||
+        row.provider === "salesforce" ||
+        isActiveOAuthToken(row)),
   );
 
   if (options?.onlyProviders) {
@@ -666,7 +694,7 @@ function notionMcpConfig(rawUrl: string | undefined): McpProviderConfig {
   const value = rawUrl?.trim();
   const endpoint = value
     ? parseMcpEndpoint(value)
-    : { url: new URL(NOTION_MCP_PATH, PUBLIC_BASE_URL).toString() };
+    : { url: new URL(NOTION_MCP_PATH, serverCallbackBaseUrl()).toString() };
   if (!endpoint) return { unavailableReason: "invalid_endpoint_url" };
   try {
     const url = new URL(endpoint.url);
@@ -682,7 +710,7 @@ function notionMcpConfig(rawUrl: string | undefined): McpProviderConfig {
 function isFirstPartyNotionMcpEndpoint(rawUrl: string): boolean {
   try {
     const actual = new URL(rawUrl);
-    const expected = new URL(NOTION_MCP_PATH, PUBLIC_BASE_URL);
+    const expected = new URL(NOTION_MCP_PATH, serverCallbackBaseUrl());
     return (
       actual.origin === expected.origin &&
       actual.pathname === expected.pathname
@@ -695,7 +723,7 @@ function isFirstPartyNotionMcpEndpoint(rawUrl: string): boolean {
 function isFirstPartyGoogleMcpEndpoint(rawUrl: string): boolean {
   try {
     const actual = new URL(rawUrl);
-    const expected = new URL(GOOGLE_MCP_PATH, PUBLIC_BASE_URL);
+    const expected = new URL(GOOGLE_MCP_PATH, serverCallbackBaseUrl());
     return (
       actual.origin === expected.origin &&
       actual.pathname === expected.pathname
@@ -708,7 +736,7 @@ function isFirstPartyGoogleMcpEndpoint(rawUrl: string): boolean {
 function isFirstPartySalesforceMcpEndpoint(rawUrl: string): boolean {
   try {
     const actual = new URL(rawUrl);
-    const expected = new URL(SALESFORCE_MCP_PATH, PUBLIC_BASE_URL);
+    const expected = new URL(SALESFORCE_MCP_PATH, serverCallbackBaseUrl());
     return (
       actual.origin === expected.origin &&
       actual.pathname === expected.pathname

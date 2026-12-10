@@ -47,7 +47,7 @@ or through a cascade:
 | Tool consent | `user_tool_attestations`, `mcp_servers` |
 | Sharing | `shares` |
 | Product surface | `notifications`, `recommendations`, `feedback_reports` |
-| Auth material | `verification_tokens`, `invitations` |
+| Auth material | `verification_tokens`, `invitations`, `user_groups` |
 | Ledger | `audit_log` (see the deletion caveat below) |
 
 Outside Postgres: CloudWatch application logs (30-day retention, redacted but
@@ -76,10 +76,12 @@ hand:
    attachment.
 5. Deliver through an approved channel; record what was sent and when.
 
-Every cross-owner read an admin performs while assembling this writes an
-`admin_data_access` receipt (`docs/AUDIT_SURFACES.md`) — that is correct and
-expected. Direct SQL does not, which is why the operator must record the
-actions manually.
+The app gives an admin no way to read another user's threads (WP-18: the
+per-thread export and every thread route serve the owner only). A run opened in
+the Run Inspector or on the admin run page needs a reason and writes an
+`admin.user_data_access` receipt (`docs/AUDIT_SURFACES.md`) — give the DSAR
+ticket as the reason. Direct SQL writes nothing, which is why the operator must
+record the actions manually.
 
 ## Deletion request
 
@@ -96,7 +98,7 @@ change). Deletion is manual SQL, and it is irreversible.
    Salesforce) separately because local disconnect does not yet call the
    provider revocation API (#692).
 3. **Take a snapshot** of `ai-workspace-db` before the delete. This is your
-   only undo, and automated backups retain **one day**
+   only undo you control; automated backups retain seven days as of 2026-11-13
    (`docs/runbooks/DB_RESTORE_REHEARSAL.md`).
 4. **Delete the `users` row inside a transaction.** Foreign keys do the rest:
    most user-owned tables are `ON DELETE CASCADE`, and `audit_log.actor_user_id`

@@ -4,9 +4,23 @@
 # runs Node 20 (buildspec.yml) because its console-owned image lacks 24 — that
 # host only drives docker/cdk and is tracked in #467.
 ARG NODE_VERSION=24-alpine
+# The base image is pinned by digest: a tag can be moved to another image, a
+# digest cannot. This is the multi-platform index public.ecr.aws served for
+# node:24-alpine on 2026-11-18; Docker ignores the tag once a digest is given,
+# so change NODE_VERSION and NODE_IMAGE_DIGEST together, and raise the digest
+# to take base-image security fixes.
+ARG NODE_IMAGE_DIGEST=sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5
+# A registry mirror that carries the same image replaces the public registry.
+ARG BASE_IMAGE_REGISTRY=public.ecr.aws/docker/library
 
-FROM public.ecr.aws/docker/library/node:${NODE_VERSION} AS base
+FROM ${BASE_IMAGE_REGISTRY}/node:${NODE_VERSION}@${NODE_IMAGE_DIGEST} AS base
+# An npm registry mirror, for networks that cannot reach registry.npmjs.org.
+# Unset, nothing changes: pnpm and corepack use their defaults.
+ARG PNPM_REGISTRY=""
 RUN corepack enable
+RUN if [ -n "$PNPM_REGISTRY" ]; then \
+      COREPACK_NPM_REGISTRY="$PNPM_REGISTRY" pnpm config set registry "$PNPM_REGISTRY"; \
+    fi
 WORKDIR /repo
 
 FROM base AS deps
@@ -27,12 +41,8 @@ COPY --from=deps /repo/node_modules ./node_modules
 COPY --from=deps /repo/apps/web/node_modules ./apps/web/node_modules
 COPY --from=deps /repo/packages/agent-runtime/node_modules ./packages/agent-runtime/node_modules
 COPY . .
-# PostHog analytics config. NEXT_PUBLIC_* vars are inlined by `next build` into
-# both the client bundle (instrumentation-client.ts) and the server bundle
-# (lib/posthog-server.ts), so they must be present at build time. The project
-# token is a public client-side write key, safe to ship in the browser bundle.
-ENV NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN=phc_kCEPkLvyRmDumM57vjp9BLhQvLA5ExQHV4EsFpNogWeb
-ENV NEXT_PUBLIC_POSTHOG_HOST=https://us.i.posthog.com
+# No analytics config is baked in: ANALYTICS_PROVIDER, POSTHOG_PROJECT_TOKEN and
+# POSTHOG_HOST are read at runtime (lib/deployment-config.ts).
 RUN pnpm --filter @ai-workspace/web build
 
 FROM base AS migrator
@@ -61,14 +71,11 @@ CMD ["pnpm", "--filter", "@ai-workspace/web", "worker:chat-runs"]
 FROM worker AS memory-worker
 CMD ["pnpm", "--filter", "@ai-workspace/web", "worker:memory-capture"]
 
-FROM public.ecr.aws/docker/library/node:${NODE_VERSION} AS runtime
+FROM ${BASE_IMAGE_REGISTRY}/node:${NODE_VERSION}@${NODE_IMAGE_DIGEST} AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=3000
 ENV HOSTNAME=0.0.0.0
-# PostHog analytics config for server-side runtime reads (lib/posthog-server.ts).
-ENV NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN=phc_kCEPkLvyRmDumM57vjp9BLhQvLA5ExQHV4EsFpNogWeb
-ENV NEXT_PUBLIC_POSTHOG_HOST=https://us.i.posthog.com
 
 RUN addgroup -S nextjs && adduser -S nextjs -G nextjs
 

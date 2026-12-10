@@ -1,12 +1,15 @@
 import { NextResponse } from "next/server";
 import { requireSession } from "@/lib/auth/requireSession";
+import {
+  disabledConnectorResponse,
+  PUBLIC_BASE_URL,
+} from "@/lib/deployment-config";
 import { storeOAuthConnection } from "@/lib/oauth/connection";
 import {
   GITHUB_CLIENT_ID,
   GITHUB_PROVIDER,
   GITHUB_REDIRECT_URI,
   GITHUB_TOKEN_URL,
-  PUBLIC_BASE_URL,
   STATE_COOKIE,
 } from "@/lib/oauth/github";
 
@@ -31,6 +34,8 @@ function settingsRedirect(_req: Request, params: Record<string, string>) {
 }
 
 export async function GET(req: Request) {
+  const disabled = disabledConnectorResponse("github");
+  if (disabled) return disabled;
   const session = await requireSession();
   if ("error" in session) return session.error;
   const sessionUser = session.user;
