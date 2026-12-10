@@ -55,6 +55,10 @@ eval_model_ids                = []
 eval_inference_profile_prefix = "us."
 eval_inference_regions        = ["us-east-1", "us-east-2", "us-west-2"]
 
+# The people who may assume the break-glass role, each by the ARN of an IAM
+# user with MFA (docs/runbooks/BREAK_GLASS.md).
+break_glass_principal_arns = ["REPLACE_ME_BREAK_GLASS_PRINCIPAL_ARN"]
+
 # --- 10-network --------------------------------------------------------------
 
 # Firewall mode: the app subnets have no default route; AWS APIs are reached

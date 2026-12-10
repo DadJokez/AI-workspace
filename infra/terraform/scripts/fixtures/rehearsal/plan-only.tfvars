@@ -25,6 +25,8 @@ github_repository_id = "2"
 state_bucket_name = "comparative-tfstate-111122223333-us-east-1"
 state_kms_key_arn = "arn:aws:kms:us-east-1:111122223333:key/00000000-0000-0000-0000-00000000000f"
 
+break_glass_principal_arns = ["arn:aws:iam::111122223333:user/plan-only-break-glass"]
+
 domain_name     = "rehearsal.example.com"
 certificate_arn = "arn:aws:acm:us-east-1:111122223333:certificate/00000000-0000-0000-0000-000000000000"
 
