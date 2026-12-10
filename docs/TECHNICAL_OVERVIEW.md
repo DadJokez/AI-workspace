@@ -71,8 +71,10 @@ some older code/columns still say `recipe_*` (e.g. the run ledger table was
 - **Identity (Layer 1):** NextAuth v4 with JWT sessions and an invite gate.
   **Email magic links** are the universal tester path; **GitHub OAuth** is an
   optional secondary provider. `AUTH_PROVIDERS` controls the deployment
-  allowlist. **PingOne/PingFederate OIDC is planned, not shipped**; the
-  `users.ping_subject` column can hold its subject when that cutover lands.
+  allowlist. **OIDC (PingOne/PingFederate or any other issuer) is built and
+  off by default** (`AUTH_PROVIDERS=pingone`): group claims gate access and
+  the admin role, and `users.ping_subject` holds `pingone:<sub>`. It has not
+  been run against a real Ping tenant yet.
 - **Model runtime:** **AWS Bedrock** (`converseStream`) for fast chat + interactive
   tool turns; **Amazon Bedrock AgentCore** for durable/worker lanes (Skill runs,
   scheduled runs, event-triggered runs) executed session-isolated in the org's own
@@ -227,7 +229,10 @@ prompt is framed as *data, not instructions*. Attachments, artifacts, provider
 records, web results, and generic MCP tool results use source-specific or
 nonce-delimited boundaries; forged marker families are stripped before model
 delivery. Signed GitHub webhooks carry the same data-not-instructions treatment
-before their content reaches a model.
+before their content reaches a model, and so do events read from a repository's
+events feed when `GITHUB_EVENT_INGEST_MODE=poll` (a deployment GitHub cannot
+reach): the poller hands them to the webhook pipeline, scoped to the triggers
+of the user whose token read them.
 
 **Per-turn context guardrails:** `buildTurnContext(...)` applies three deterministic
 limits — `CHAT_RECENT_MESSAGE_LIMIT` (history count), `CHAT_CONTEXT_CHAR_LIMIT`
